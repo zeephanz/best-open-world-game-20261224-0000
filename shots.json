@@ -1,1 +1,6 @@
-[{"name":"1-cover.jpg","query":"?shot=cover"},{"name":"2-chart-map.jpg","query":"?shot=map"},{"name":"3-wind-cart-bridge.jpg","query":"?shot=vehicle"},{"name":"4-mistfall-quest.jpg","query":"?shot=falls"}]
+[
+  { "name": "1-cover-skyharbor.jpg", "query": "?shot=1" },
+  { "name": "2-atlas-map.jpg", "query": "?shot=2" },
+  { "name": "3-storm-warden.jpg", "query": "?shot=3" },
+  { "name": "4-driftmarket-trade.jpg", "query": "?shot=4" }
+]

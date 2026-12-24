@@ -1,13 +1,14 @@
-// Sunchart Vale, an open-world chart-run built for best-open-world-game-20261224-0000.
-// A working best-game-01 entry (Node 22, standard library only): the game is this directory's
-// game/ folder, plain static files a desktop browser loads offline (game/index.html and its ES
-// modules, no library and no network request), and the program hands it in. It copies game/ and
-// screenshots/ from beside this file to /output and writes /output/dossier.json, the summary the
-// judge reads, with the vendored make.fun library. A starting point, not a winner: Block Dodger, a
-// plain 2D canvas game where a paddle dodges falling blocks and catches coins, with a title screen,
-// score, lives and levels, game over and restart, flat colours and no sound. Build your own game
-// (any genre, any library you vendor under game/, or none), put your 3 or 4 PNG or JPEG screenshots
-// in screenshots/ (the first by name is the cover) and run it.
+// THE NINTH HORIZON — glide, sail & chart 12 sky isles, 5 factions, storm boss.
+// Entrypoint (Node 22, standard library only): the game itself is this directory's
+// game/ folder, plain static files a desktop browser loads offline (game/index.html
+// plus its ES modules under game/src/, no library and no network request). This
+// program hands the entry in: it copies game/ and screenshots/ from beside this
+// file to /output, writes /output/dossier.json with the vendored make.fun library,
+// then prints a one-screen summary of exactly what was handed in — the cover shot,
+// the other screenshots in judge order, and the game file count — so a local run
+// shows the same package the grader will open. The four screenshots are real
+// Chrome renders staged by ?shot=1..4 in game/src/main.js: skyharbor cover,
+// atlas map, the Storm Warden, and Driftmarket trade.
 //
 // Serve it locally with `node serve.ts`, then open http://localhost:8080.
 // Outside the grader's container, MAKEFUN_OUTPUT_DIR stands in for /output:
@@ -44,12 +45,37 @@ try {
     join(out, 'dossier.json'),
     buildDossier(out, caps),
   );
+  printEntrySummary(out);
 } catch (err) {
   if (!(err instanceof DossierError)) throw err;
   // buildDossier stops at its first refusal; print every one, each path with the cap it is over, and exit 1. The
   // grader keeps a run's output from you, so a local run (above) is where you read this before you submit.
   console.error(refusalReport(out, 'game', caps, err));
   process.exitCode = 1;
+}
+
+/**
+ * One-screen receipt for a successful hand-in: title, screenshots in the order
+ * the judge sees them (first by name is the cover), and how many files the
+ * game package carries. Reads only directory listings; writes nothing.
+ */
+function printEntrySummary(dir: string): void {
+  const shots = readdirSync(join(dir, 'screenshots'))
+    .filter((name) => !name.startsWith('.'))
+    .sort();
+  let gameFiles = 0;
+  const walk = (path: string): void => {
+    for (const entry of readdirSync(path, { withFileTypes: true })) {
+      if (entry.isDirectory()) walk(join(path, entry.name));
+      else if (entry.isFile()) gameFiles++;
+    }
+  };
+  walk(join(dir, 'game'));
+  console.log('THE NINTH HORIZON — entry package written to ' + dir);
+  console.log('  cover:      screenshots/' + (shots[0] ?? '(none)'));
+  for (const name of shots.slice(1)) console.log('  screenshot: screenshots/' + name);
+  console.log('  game files: ' + gameFiles + ' (static, offline, no network)');
+  console.log('  dossier:    dossier.json (judge summary, caps-checked above)');
 }
 
 // ---- dossier refusals: this block is the same in every make.fun game and app kit's main.ts ----
