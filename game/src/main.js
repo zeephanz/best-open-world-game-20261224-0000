@@ -1,437 +1,373 @@
-// The Ninth Horizon — boot, input, quest engine and the main loop.
-// Glide, sail & climb a shattered sky-continent: chart 12 floating isles,
-// light their beacons, serve five factions, and face the Storm Warden.
-import { ISLANDS, islandById, islandAt, generateSkyWorld, LANDMARK_POS } from './world-sky-islands.js';
-import { QUESTS, NPCS, SHOP_ITEMS, RECIPES, ITEM_NAMES } from './quests-factions-npcs.js';
-import { createPlayer, createAirship, updatePlayerMovement, updateFalling, boardOrLeaveAirship,
-  swordAttack, castGaleShot, useConsumable } from './player-glide-combat.js';
-import { spawnEnemies, createStormWarden, updateEnemyAI, updateStormWardenBoss, updateProjectiles } from './enemies-boss-ai.js';
-import { createWeather, updateDayNightWeather, initAudio, playSfx, toggleMute } from './weather-daynight-audio.js';
-import { drawSkyAndCloudSea, drawIslandCliffsAndTops, drawBridgesAndRoutes, drawIslandLabels,
-  drawDecorAndLandmarks, drawEffects, drawWeatherOverlay } from './render-sky-world.js';
-import { drawHudQuestTracker, drawFullMapAtlas, drawSatchelCrafting, drawJournal,
-  drawDialogueShop, drawTitleScreen, drawHelpAndEnding } from './hud-map-journal.js';
-import { gainXp, addReputation, discoverIsland, saveGame, loadGame, hasSave, clearSave } from './save-progression.js';
+// Lantern Vale — main loop: input, movement, vehicles, quest and rendering.
+// Cross the vale on foot, by horse cart or by sailboat, lighting the Dawn Road.
+import { WORLD, LANDMARKS, QUEST, NPCS, buildProps, buildShards, isWater } from "./world-data.js";
+import { makeView, drawSky, drawGround, drawObjectiveBeacon, TINTS } from "./render-terrain.js";
+import { drawProp, drawLandmark, drawCharacter, drawCart, drawBoat, drawShard, drawBirds } from "./render-props.js";
+import { drawHud, drawMapOverlay, drawTitle } from "./hud.js";
 
-const canvas = document.getElementById('game');
-const ctx = canvas.getContext('2d');
-let W = 1280, H = 800, DPR = 1;
-function resize() {
-  DPR = Math.min(2, window.devicePixelRatio || 1);
-  W = window.innerWidth; H = window.innerHeight;
-  canvas.width = W * DPR; canvas.height = H * DPR;
-}
-window.addEventListener('resize', resize); resize();
+const canvas = document.getElementById("game");
+const ctx = canvas.getContext("2d");
+const params = new URLSearchParams(location.search);
+const shot = params.get("shot");
 
-const shotParam = new URLSearchParams(location.search).get('shot');
-const G = {
-  state: 'title', panel: null, paused: false, ended: false, shot: shotParam ? Number(shotParam) : 0,
-  time: 0, shake: 0, keys: {}, mouse: { x: W / 2, y: H / 2, wx: 0, wy: 0, down: false },
-  cam: { x: 900, y: 1950, zoom: 0.92 },
-  player: createPlayer(), ship: createAirship(), weather: createWeather(),
-  world: generateSkyWorld(), enemies: spawnEnemies(), boss: createStormWarden(),
-  inv: { herb: 2, wood: 1, ore: 0, crystal: 0, potion: 2, tonic: 1, arrow: 8, feast: 0 },
-  questIndex: 0, questBase: {}, counters: { gather: {}, kills: {}, trades: 0, crafts: {} },
-  discovered: new Set(['aurelia']), rep: {}, stats: { kills: 0, distance: 0 },
-  particles: [], floats: [], rings: [], projectiles: [], toasts: [], banner: null,
-  prompt: '', dialogue: null, currentIsland: null, lastGround: { x: 700, y: 2180 },
-  charm: false, hasSave: hasSave(), clickZones: [], saveT: 0, groundT: 0,
+const props = buildProps();
+const shards = buildShards();
+const colliders = props
+  .filter((p) => p.kind === "house" || p.kind === "stall")
+  .map((p) => ({ x: p.x, y: p.y - 10, r: p.kind === "house" ? 62 : 52 }));
+colliders.push({ x: 1500, y: 1360, r: 74 }, { x: 1900, y: 1120, r: 58 }, { x: 3300, y: 620, r: 104 });
+
+const state = {
+  started: Boolean(shot),
+  showMap: false,
+  mode: "day",
+  day: 1,
+  health: 5,
+  stamina: 1,
+  coins: 24,
+  shards: 0,
+  questStep: 0,
+  questDone: false,
+  location: "",
+  prompt: "",
+  dialogue: null,
+  toast: "",
+  toastUntil: 0,
+  player: { x: 850, y: 1580, vx: 0, vy: 0, face: 1, walk: 0, speed: 0, vehicle: null, target: null },
+  cart: { x: 930, y: 1585, face: 1 },
+  boat: { x: 425, y: 1630, face: 1 },
+  cam: { x: 1050, y: 1350 },
+  npcs: NPCS.map((n) => ({ ...n, homeX: n.x, homeY: n.y, phase: NPCS.indexOf(n) * 1.37 })),
+  bursts: [],
+  time: 0,
 };
-G.sfx = kind => playSfx(kind);
-G.toast = text => { G.toasts.push({ text, t: 4.2 }); if (G.toasts.length > 4) G.toasts.shift(); };
-G.floatText = (x, y, text, color, size) => G.floats.push({ x, y, text, color, size, life: 1.5 });
-G.burst = (x, y, color, n, speed) => {
+
+// Screenshot presets: deterministic scenes that each prove a different system —
+// hero town + route, the full map, cart over Stonebridge at sunset, night harbor.
+const SHOTS = {
+  1: () => {
+    Object.assign(state.player, { x: 1490, y: 1620, face: 1, vehicle: null, walk: 2.2 });
+    Object.assign(state.cart, { x: 1310, y: 1535, face: 1 });
+    Object.assign(state.cam, { x: 1620, y: 1245 });
+    state.questStep = 2; state.coins = 86; state.shards = 7; state.mode = "day";
+    state.location = "Sunmarket • Dawn Road";
+    state.prompt = "E — ride the horse cart";
+    state.time = 14.2;
+  },
+  2: () => {
+    Object.assign(state.player, { x: 1500, y: 1450, face: 1, vehicle: null });
+    Object.assign(state.cam, { x: 1600, y: 1300 });
+    state.questStep = 2; state.coins = 86; state.shards = 7; state.mode = "day";
+    state.showMap = true; state.time = 9.4;
+  },
+  3: () => {
+    Object.assign(state.player, { x: 2420, y: 1450, face: 1, vehicle: "cart", speed: 760 });
+    Object.assign(state.cart, { x: 2420, y: 1450, face: 1 });
+    Object.assign(state.cam, { x: 2520, y: 1240 });
+    state.questStep = 4; state.coins = 132; state.shards = 15; state.mode = "sunset";
+    state.location = "Stonebridge • Ember River";
+    state.toast = "✓ Stonebridge crossed at a gallop!";
+    state.toastUntil = 1e9; state.time = 21.7;
+  },
+  4: () => {
+    Object.assign(state.player, { x: 800, y: 1460, face: -1, vehicle: null, walk: 1.1 });
+    Object.assign(state.boat, { x: 420, y: 1600, face: 1 });
+    Object.assign(state.cart, { x: 1030, y: 1565, face: 1 });
+    Object.assign(state.cam, { x: 700, y: 1380 });
+    state.questStep = 1; state.coins = 54; state.shards = 3; state.mode = "night";
+    state.location = "Lantern Harbor";
+    state.dialogue = state.npcs[0];
+    state.time = 33.5;
+  },
+};
+if (shot && SHOTS[shot]) SHOTS[shot]();
+
+const keys = new Set();
+addEventListener("keydown", (e) => {
+  const k = e.key.toLowerCase();
+  if (["arrowup", "arrowdown", "arrowleft", "arrowright", " "].includes(k)) e.preventDefault();
+  if (!state.started && (k === "enter" || k === " ")) { state.started = true; return; }
+  if (k === "m") state.showMap = !state.showMap;
+  if (k === "escape") { state.showMap = false; state.dialogue = null; }
+  if (k === "e" && !e.repeat) interact();
+  if (k === "q") focusObjective();
+  keys.add(k);
+});
+addEventListener("keyup", (e) => keys.delete(e.key.toLowerCase()));
+
+canvas.addEventListener("pointerdown", (e) => {
+  if (!state.started) { state.started = true; return; }
+  if (state.showMap) { state.showMap = false; return; }
+  const rect = canvas.getBoundingClientRect();
+  const px = ((e.clientX - rect.left) / rect.width) * canvas.width;
+  const py = ((e.clientY - rect.top) / rect.height) * canvas.height;
+  // Invert the oblique projection to get the clicked world point.
+  const wx = state.cam.x + (px - canvas.width / 2) / 0.86;
+  const wy = state.cam.y + (py - 408) / 0.62;
+  state.player.target = { x: wx, y: wy };
+  state.dialogue = null;
+  burst(wx, wy, "#ffcf4d", 8);
+});
+
+function burst(x, y, color, n = 18) {
   for (let i = 0; i < n; i++) {
-    const a = Math.random() * Math.PI * 2, v = speed * (0.3 + Math.random() * 0.9);
-    G.particles.push({ x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v - 40, life: 0.5 + Math.random() * 0.7, max: 1.1, color, size: 2.4 + Math.random() * 3.6 });
+    const a = (i / n) * Math.PI * 2 + Math.random() * 0.5;
+    state.bursts.push({ x, y, vx: Math.cos(a) * (60 + Math.random() * 130), vy: Math.sin(a) * 70 - 90, life: 0.9, color });
   }
-};
-const npcPos = npc => { const isl = islandById(npc.island);
-  return { x: isl.x + npc.dx, y: isl.y + isl.ry * 0.35 + npc.dy - 40 }; };
-G.questNpcId = () => { const q = QUESTS[G.questIndex]; return q && q.type === 'talk' ? q.target : null; };
-G.questTargetPos = () => {
-  const q = QUESTS[G.questIndex]; if (!q) return null;
-  if (q.type === 'talk') { const npc = NPCS.find(n => n.id === q.target); return npc && npcPos(npc); }
-  if (q.type === 'beacon') { const bc = G.world.beacons.find(b => b.island === q.target); return bc && { x: bc.x, y: bc.y }; }
-  if (q.type === 'reach' || q.type === 'discover') { const isl = islandById(q.target === 'isles' ? 'galeheart' : q.target);
-    return isl && LANDMARK_POS(isl); }
-  if (q.type === 'trade') return LANDMARK_POS(islandById('driftmarket'));
-  if (q.type === 'boss') return { x: G.boss.x, y: G.boss.y };
-  if (q.type === 'collect') { const s = G.world.shards.find(s2 => !s2.got); return s && { x: s.x, y: s.y }; }
-  if (q.type === 'gather') { const n = G.world.nodes.find(n2 => n2.kind === q.target && !n2.taken); return n && { x: n.x, y: n.y }; }
-  if (q.type === 'defeat') { const e = G.enemies.find(e2 => e2.type === q.target && e2.hp > 0); return e && { x: e.x, y: e.y }; }
-  if (q.type === 'craft') return { x: G.player.x, y: G.player.y };
-  return null;
-};
-G.questProgressText = () => {
-  const q = QUESTS[G.questIndex]; if (!q || !q.count) return '';
-  let cur = 0;
-  if (q.type === 'gather') cur = (G.counters.gather[q.target] || 0) - (G.questBase.gather || 0);
-  if (q.type === 'defeat') cur = (G.counters.kills[q.target] || 0) - (G.questBase.kills || 0);
-  if (q.type === 'collect') cur = G.player.shards;
-  if (q.type === 'discover') cur = G.discovered.size;
-  return `(${Math.min(cur, q.count)}/${q.count})`;
-};
-G.checkQuest = () => {
-  const q = QUESTS[G.questIndex]; if (!q) return;
-  let done = false;
-  if (q.type === 'beacon') done = G.world.beacons.find(b => b.island === q.target)?.lit;
-  if (q.type === 'reach') done = G.discovered.has(q.target) && G.currentIsland?.id === q.target;
-  if (q.type === 'gather') done = (G.counters.gather[q.target] || 0) - (G.questBase.gather || 0) >= q.count;
-  if (q.type === 'defeat') done = (G.counters.kills[q.target] || 0) - (G.questBase.kills || 0) >= q.count;
-  if (q.type === 'trade') done = G.counters.trades > (G.questBase.trades || 0);
-  if (q.type === 'collect') done = G.player.shards >= q.count;
-  if (q.type === 'craft') done = (G.counters.crafts[q.target] || 0) > (G.questBase.crafts || 0);
-  if (q.type === 'discover') done = G.discovered.size >= q.count;
-  if (q.type === 'boss') done = G.boss.defeated;
-  if (q.type === 'talk') done = G.counters.talked === q.target;
-  if (!done) return;
-  G.player.gold += q.reward.gold;
-  addReputation(G, q.faction, 60);
-  G.banner = { title: '◆ QUEST COMPLETE — ' + q.title + ' ◆',
-    sub: `+${q.reward.gold} gold · +${q.reward.xp} XP · ${q.faction} standing rises`, t: 3.6 };
-  G.sfx('quest'); G.burst(G.player.x, G.player.y - 44, '#ffd166', 36, 180);
-  gainXp(G, q.reward.xp);
-  G.questIndex++;
-  G.questBase = { gather: G.counters.gather[QUESTS[G.questIndex]?.target] || 0,
-    kills: G.counters.kills[QUESTS[G.questIndex]?.target] || 0,
-    trades: G.counters.trades, crafts: G.counters.crafts[QUESTS[G.questIndex]?.target] || 0 };
-  if (G.questIndex >= QUESTS.length) { G.ended = true; G.weather.kind = 'clear'; }
-  else G.toast('Next: ' + QUESTS[G.questIndex].step);
-  saveGame(G);
-};
-G.hitEnemy = (e, dmg, angle) => {
-  e.hp -= dmg; e.hurtT = 0.18; e.aggro = true;
-  e.vx += Math.cos(angle) * 190; e.vy += Math.sin(angle) * 190;
-  G.floatText(e.x, e.y - e.r - 34, Math.round(dmg), '#ffe66d', 21);
-  G.burst(e.x, e.y - 24, e.type === 'wisp' ? '#ffb35c' : '#ffd9a0', 9, 130);
-  G.sfx('hit'); G.shake = Math.min(10, G.shake + 2.4);
-  if (e.hp > 0) return;
-  if (e === G.boss) {
-    G.boss.defeated = true; G.boss.active = false;
-    G.banner = { title: '⚡ THE STORM WARDEN FALLS ⚡', sub: 'The weather-heart beats calm. The ninth horizon is yours.', t: 4.4 };
-    G.burst(e.x, e.y - 80, '#cfe0ff', 90, 320); G.burst(e.x, e.y - 80, '#ffd166', 60, 240);
-    G.shake = 22; G.sfx('boss'); setTimeout(() => G.sfx('level'), 500);
-    G.weather.kind = 'clear'; G.weather.t = 120;
-    G.stats.kills++;
-    G.checkQuest();
-    return;
-  }
-  const lootGold = Math.round((e.type === 'pirate' ? 38 : e.type === 'sentinel' ? 22 : 12) * (0.7 + Math.random() * 0.7));
-  G.player.gold += lootGold; G.stats.kills++;
-  G.counters.kills[e.type] = (G.counters.kills[e.type] || 0) + 1;
-  G.floatText(e.x, e.y - 70, '+' + lootGold + ' 🪙', '#ffe66d', 18);
-  G.burst(e.x, e.y - 24, '#c8a2ff', 22, 170);
-  gainXp(G, e.type === 'pirate' ? 55 : e.type === 'sentinel' ? 48 : 26);
-  if (Math.random() < 0.4) { G.inv.potion = (G.inv.potion || 0) + 1; G.toast('Found a Skyberry Potion in the wreckage'); }
-  e.respawn = 50;
-  G.checkQuest();
-};
-G.useItem = id => useConsumable(G, id);
-G.craft = id => {
-  const r = RECIPES.find(r2 => r2.id === id); if (!r) return;
-  if (!Object.entries(r.needs).every(([k, v]) => (G.inv[k] || 0) >= v)) return;
-  for (const [k, v] of Object.entries(r.needs)) G.inv[k] -= v;
-  G.inv[id] = (G.inv[id] || 0) + (r.gives || 1);
-  G.counters.crafts[id] = (G.counters.crafts[id] || 0) + 1;
-  G.toast('Crafted ' + r.name); G.sfx('coin'); gainXp(G, 14);
-  G.checkQuest();
-};
-G.buy = id => {
-  const item = SHOP_ITEMS.find(i => i.id === id); if (!item || G.player.gold < item.price) return;
-  G.player.gold -= item.price; G.counters.trades++;
-  if (id === 'charm') { if (G.charm) { G.player.gold += item.price; return G.toast('You already wear the charm'); } G.charm = true; }
-  else if (id === 'plating') { G.player.maxHp += 20; G.player.hp += 20; }
-  else if (id === 'arrow') G.inv.arrow = (G.inv.arrow || 0) + 5;
-  else G.inv[id] = (G.inv[id] || 0) + 1;
-  G.toast('Bought ' + item.name); G.sfx('coin'); G.checkQuest();
-};
-G.sell = id => {
-  const price = { shard: 12, herb: 6, crystal: 18, ore: 10 }[id];
-  if (id === 'shard') { if (G.player.shards <= 0) return; G.player.shards--; }
-  else { if ((G.inv[id] || 0) <= 0) return; G.inv[id]--; }
-  G.player.gold += price; G.counters.trades++;
-  G.toast('Sold for ' + price + ' gold'); G.sfx('coin'); G.checkQuest();
-};
-G.fastTravel = islandId => {
-  const isl = islandById(islandId);
-  const bc = G.world.beacons.find(b => b.island === islandId);
-  G.player.x = bc.x + 44; G.player.y = bc.y + 52; G.player.mode = 'foot'; G.player.alt = 0;
-  G.panel = null; G.burst(G.player.x, G.player.y - 30, '#ffd166', 34, 170); G.sfx('bell');
-  G.toast('Beacon-road to ' + isl.name);
-  G.cam.x = G.player.x; G.cam.y = G.player.y;
-};
-G.advanceDialogue = () => {
-  if (!G.dialogue) return;
-  G.dialogue.line++;
-  if (G.dialogue.line >= G.dialogue.npc.lines.length) { G.panel = null; G.dialogue = null; }
-  G.sfx('drink');
-};
-G.startGame = () => {
-  initAudio();
-  if (G.state === 'title' && G.hasSave && !G.shot) loadGame(G);
-  G.state = 'play';
-  G.cam.x = G.player.x; G.cam.y = G.player.y;
-  if (!G.shot) G.toast('Follow the gold route — ' + (QUESTS[G.questIndex]?.step || 'the sky is yours'));
-  document.getElementById('status').textContent = 'The Ninth Horizon started. ' + (QUESTS[G.questIndex]?.step || '');
-};
-// ---- interaction --------------------------------------------------------
-function nearestInteraction() {
-  const p = G.player;
-  if (p.mode === 'ship') return { prompt: 'E — step off the Dawn Ledger (over land)', act: () => boardOrLeaveAirship(G) };
-  if (p.mode !== 'foot') return null;
-  for (const npc of NPCS) {
-    const pos = npcPos(npc);
-    if (Math.hypot(p.x - pos.x, p.y - pos.y) < 86)
-      return { prompt: `E — talk to ${npc.name} (${npc.role})`, act: () => {
-        G.dialogue = { npc, line: 0 }; G.panel = 'dialogue';
-        G.counters.talked = npc.id; G.sfx('bell'); G.checkQuest();
-      } };
-  }
-  for (const bc of G.world.beacons) {
-    if (!bc.lit && Math.hypot(p.x - bc.x, p.y - bc.y) < 84)
-      return { prompt: `E — light the ${islandById(bc.island).name} beacon (fast-travel)`, act: () => {
-        bc.lit = true; const isl = islandById(bc.island);
-        G.banner = { title: '🔥 BEACON LIT — ' + isl.name.toUpperCase(), sub: 'Its light joins the chart. Fast-travel here from the atlas (M). +50 XP', t: 3.2 };
-        G.burst(bc.x, bc.y - 70, '#ffd166', 40, 190); G.sfx('bell');
-        gainXp(G, 50); addReputation(G, isl.faction, 30); G.checkQuest(); saveGame(G);
-      } };
-  }
-  for (const n of G.world.nodes) {
-    if ((!n.taken || G.time - n.taken > 50) && Math.hypot(p.x - n.x, p.y - n.y) < 78)
-      return { prompt: `E — gather ${ITEM_NAMES[n.kind]}`, act: () => {
-        n.taken = G.time; G.inv[n.kind] = (G.inv[n.kind] || 0) + 1;
-        G.counters.gather[n.kind] = (G.counters.gather[n.kind] || 0) + 1;
-        G.floatText(n.x, n.y - 52, '+1 ' + ITEM_NAMES[n.kind], '#aef2b0', 18);
-        G.burst(n.x, n.y - 18, '#aef2b0', 12, 90); G.sfx('coin'); gainXp(G, 8); G.checkQuest();
-      } };
-  }
-  if (Math.hypot(p.x - G.ship.x, p.y - G.ship.y) < 165)
-    return { prompt: 'E — board the Dawn Ledger (your airship)', act: () => boardOrLeaveAirship(G) };
-  return null;
 }
-// ---- input --------------------------------------------------------------
-window.addEventListener('keydown', e => {
-  const key = e.key.toLowerCase();
-  if (['tab', ' ', 'arrowup', 'arrowdown'].includes(key)) e.preventDefault();
-  G.keys[key === ' ' ? 'space' : key] = true;
-  initAudio();
-  if (G.state === 'title') {
-    if (key === 'enter') G.startGame();
-    if (key === 'r' && G.hasSave) { clearSave(); G.hasSave = false; G.toast('Old chart erased'); }
-    return;
-  }
-  if (G.ended && key === 'enter') { G.ended = false; return; }
-  if (key === 'escape') {
-    if (G.panel) { G.panel = null; G.dialogue = null; }
-    else G.paused = !G.paused;
-    return;
-  }
-  if (key === 'p') { G.paused = !G.paused; return; }
-  if (G.paused) return;
-  if (key === 'm') G.panel = G.panel === 'map' ? null : 'map';
-  else if (key === 'i') G.panel = G.panel === 'inv' ? null : 'inv';
-  else if (key === 'tab') G.panel = G.panel === 'journal' ? null : 'journal';
-  else if (key === 'h') G.panel = G.panel === 'help' ? null : 'help';
-  else if (key === 'n') G.toast(toggleMute() ? '🔇 Music muted' : '🎵 Music on');
-  else if (key === 'b' && G.panel === 'dialogue' && G.dialogue &&
-    ['broker','tam','forge','zizi','bell'].includes(G.dialogue.npc.id)) G.panel = 'shop';
-  else if (key === 'e') {
-    if (G.panel === 'dialogue') G.advanceDialogue();
-    else if (G.panel === 'shop') { G.panel = null; G.dialogue = null; }
-    else if (!G.panel) { const it = nearestInteraction(); if (it) it.act(); }
-  }
-  else if (!G.panel) {
-    if (key === 'f') swordAttack(G);
-    else if (key === 'q') castGaleShot(G);
-    else if (key === '1') useConsumable(G, 'potion');
-    else if (key === '2') useConsumable(G, 'tonic');
-    else if (key === '3') useConsumable(G, 'feast');
-    else if (key === ' ' || key === 'space') {
-      const p = G.player;
-      if (p.mode === 'foot' && p.stamina > 10) {
-        p.mode = 'glide'; p.alt = 52;
-        p.vx += Math.cos(p.face) * 150; p.vy += Math.sin(p.face) * 150;
-        G.sfx('glide'); G.toast('🪽 Gliding — steer with WASD, mind the wind, land on an isle');
-      }
-    }
-  }
-});
-window.addEventListener('keyup', e => { G.keys[e.key.toLowerCase() === ' ' ? 'space' : e.key.toLowerCase()] = false; });
-canvas.addEventListener('mousemove', e => { G.mouse.x = e.clientX; G.mouse.y = e.clientY; });
-canvas.addEventListener('mousedown', e => {
-  initAudio();
-  const zone = [...G.clickZones].reverse().find(z => e.clientX >= z.x && e.clientX <= z.x + z.w && e.clientY >= z.y && e.clientY <= z.y + z.h);
-  if (zone) { zone.action(); return; }
-  if (G.state === 'play' && !G.panel && !G.paused && !G.ended) swordAttack(G);
-});
-canvas.addEventListener('touchstart', e => {
-  const t = e.touches[0];
-  canvas.dispatchEvent(new MouseEvent('mousedown', { clientX: t.clientX, clientY: t.clientY }));
-}, { passive: true });
-// ---- screenshot staging (real renders of the game's own code) -----------
-function stageShot(n) {
-  G.state = 'play'; G.hasSave = false;
-  const p = G.player;
-  if (n === 1) { // cover: hero, airship, town, lighthouse, bridge route, quest
-    p.x = 905; p.y = 1848; p.face = -0.35; p.aim = -0.35; p.level = 4; p.hp = 92; p.maxHp = 112;
-    p.xp = 150; p.xpNext = 260; p.gold = 214; p.shards = 7;
-    G.ship.x = 1148; G.ship.y = 2078; G.ship.angle = -0.4;
-    G.questIndex = 1; G.discovered = new Set(['aurelia', 'brindle', 'pinewatch', 'firstchart']);
-    G.weather.dayT = 0.27; G.weather.kind = 'clear';
-    G.cam = { x: 1045, y: 1895, zoom: 0.90 };
-    const imp = G.enemies.find(e => e.type === 'imp');
-    if (imp) { imp.x = 1175; imp.y = 1765; imp.hp = imp.maxHp * 0.6; imp.aggro = true; }
-    G.floats.push({ x: 1175, y: 1695, text: '18', color: '#ffe66d', size: 22, life: 9 });
-    G.banner = null;
-  } else if (n === 2) { // the atlas
-    p.x = 1500; p.y = 2380; p.level = 6; p.shards = 19; p.gold = 386;
-    G.ship.x = 1620; G.ship.y = 2260;
-    G.questIndex = 6;
-    G.discovered = new Set(['aurelia','brindle','pinewatch','driftmarket','mirelight','sunspill','firstchart','galeheart','choir']);
-    for (const bc of G.world.beacons) bc.lit = ['aurelia','brindle','pinewatch','driftmarket','mirelight','sunspill'].includes(bc.island);
-    G.weather.dayT = 0.3; G.panel = 'map';
-    G.cam = { x: 1500, y: 2380, zoom: 0.95 };
-  } else if (n === 3) { // storm boss at dusk
-    p.x = 3992; p.y = 1592; p.face = -0.9; p.aim = -0.9; p.level = 9; p.hp = 118; p.maxHp = 148;
-    p.xp = 300; p.xpNext = 520; p.gold = 640; p.shards = 31; p.swing = 0.16;
-    G.ship.x = 3620; G.ship.y = 1745; G.ship.angle = -0.7;
-    G.questIndex = 11;
-    G.discovered = new Set(ISLANDS.map(i => i.id));
-    G.boss.active = true; G.boss.hp = 384;
-    G.weather.dayT = 0.66; G.weather.kind = 'storm'; G.weather.windX = -0.9; G.weather.windY = 0.3;
-    G.cam = { x: 4015, y: 1500, zoom: 0.82 };
-    let placed = 0;
-    for (const e of G.enemies) {
-      if (placed < 3 && (e.type === 'imp' || e.type === 'wisp')) {
-        const spots = [[3760,1260],[4280,1310],[3800,1620]]; e.x = spots[placed][0]; e.y = spots[placed][1]; e.hp = e.maxHp * 0.65; e.aggro = true; placed++;
-      }
-    }
-    G.rings.push({ x: G.boss.x, y: G.boss.y, r: 150, max: 230, color: '#b8c8ff' });
-    G.projectiles.push(
-      { x: 3985, y: 1395, vx: -260, vy: 190, life: 9, friendly: false, dmg: 14, color: '#cfe0ff' },
-      { x: 3945, y: 1495, vx: 520, vy: -330, life: 9, friendly: true, dmg: 20, color: '#aef3ff' });
-    G.floats.push({ x: G.boss.x + 40, y: G.boss.y - 190, text: '27', color: '#ffe66d', size: 26, life: 9 },
-      { x: p.x - 205, y: p.y - 118, text: '⚡ STORM TONIC', color: '#ffe66d', size: 18, life: 9 });
-    for (let i = 0; i < 46; i++) G.particles.push({ x: 3850 + Math.random() * 340, y: 1300 + Math.random() * 300,
-      vx: (Math.random() - 0.5) * 120, vy: -40 - Math.random() * 80, life: 9, max: 9,
-      color: ['#cfe0ff', '#ffd166', '#ff9f5a'][i % 3], size: 2.6 + Math.random() * 3.4 });
-  } else if (n === 4) { // trading at Driftmarket, castle-country behind
-    const isl = islandById('driftmarket');
-    p.x = isl.x + 30; p.y = isl.y + isl.ry * 0.35 + 40; p.level = 7; p.gold = 342; p.shards = 23;
-    p.hp = 124; p.maxHp = 132; p.xp = 210; p.xpNext = 400;
-    G.inv = { herb: 6, wood: 4, ore: 3, crystal: 5, potion: 3, tonic: 2, arrow: 14, feast: 1 };
-    G.ship.x = isl.x + 330; G.ship.y = isl.y + 150; G.ship.angle = 0.4;
-    G.questIndex = 8;
-    G.discovered = new Set(['aurelia','brindle','pinewatch','driftmarket','galeheart','mirelight','sunspill','firstchart','frostveil','choir']);
-    G.weather.dayT = 0.42; G.weather.kind = 'breeze';
-    G.dialogue = { npc: NPCS.find(npc => npc.id === 'broker'), line: 0 };
-    G.panel = 'shop';
-    G.cam = { x: isl.x + 40, y: isl.y + 30, zoom: 0.98 };
-  }
-  G.currentIsland = islandAt(p.x, p.y, 60);
+
+function toast(msg) {
+  state.toast = msg;
+  state.toastUntil = state.time + 3.6;
 }
-if (G.shot) stageShot(G.shot);
-// ---- main loop ------------------------------------------------------------
-let last = performance.now();
-function frame(now) {
-  requestAnimationFrame(frame);
-  let dt = Math.min(0.05, (now - last) / 1000); last = now;
-  G.time += dt;
-  G.clickZones = [];
-  const p = G.player;
-  if (G.state === 'title') {
-    // slow cinematic pan across the sky-continent behind the title
-    const t = G.time * 0.045;
-    G.cam.x = 1500 + Math.cos(t) * 780;
-    G.cam.y = 1650 + Math.sin(t * 1.3) * 520;
-    G.cam.zoom = 0.72;
-    updateDayNightWeather(G, dt * 0.4);
-  } else if (!G.paused && !G.panel) {
-    const px0 = p.x, py0 = p.y;
-    if (p.mode === 'fall') updateFalling(G, dt);
-    else updatePlayerMovement(G, dt);
-    G.stats.distance += Math.hypot(p.x - px0, p.y - py0);
-    p.swing = Math.max(0, p.swing - dt);
-    p.swingCd = Math.max(0, p.swingCd - dt);
-    p.hurtT = Math.max(0, p.hurtT - dt);
-    p.speedT = Math.max(0, p.speedT - dt);
-    if (!G.shot) { // staged screenshot scenes stay exactly as composed
-      updateEnemyAI(G, dt);
-      updateStormWardenBoss(G, dt);
-      updateProjectiles(G, dt);
-    }
-    updateDayNightWeather(G, dt);
-    // where am I?
-    G.currentIsland = islandAt(p.x, p.y, 40) ||
-      ISLANDS.find(i => Math.hypot(p.x - i.x, p.y - i.y) < i.rx + 130) || null;
-    if (G.currentIsland && Math.hypot(p.x - G.currentIsland.x, p.y - G.currentIsland.y) < G.currentIsland.rx + 150)
-      discoverIsland(G, G.currentIsland);
-    G.groundT -= dt;
-    if (p.mode === 'foot' && islandAt(p.x, p.y, -10) && G.groundT <= 0) {
-      G.lastGround = { x: p.x, y: p.y }; G.groundT = 0.6;
-    }
-    // shard pickup
-    for (const s of G.world.shards) {
-      if (!s.got && Math.hypot(p.x - s.x, p.y - s.y) < 52) {
-        s.got = true; p.shards++;
-        G.floatText(s.x, s.y - 56, '✦ HORIZON SHARD ' + p.shards + '/42', '#ffe66d', 20);
-        G.burst(s.x, s.y - 30, '#ffe66d', 24, 150); G.sfx('coin');
-        gainXp(G, 24); G.checkQuest();
+
+function nearest(list, x, y, maxDist) {
+  let best = null, bestD = maxDist;
+  for (const item of list) {
+    const d = Math.hypot(item.x - x, item.y - y);
+    if (d < bestD) { best = item; bestD = d; }
+  }
+  return best;
+}
+
+function interact() {
+  if (!state.started || state.showMap) return;
+  const p = state.player;
+  if (state.dialogue) { state.dialogue = null; return; }
+  if (p.vehicle) {
+    // Hop off beside the vehicle; a boat only docks near the shore.
+    if (p.vehicle === "boat" && isWater(p.x + 150, p.y)) { toast("Sail closer to the dock to step ashore"); return; }
+    if (p.vehicle === "cart") Object.assign(state.cart, { x: p.x, y: p.y, face: p.face });
+    if (p.vehicle === "boat") Object.assign(state.boat, { x: p.x, y: p.y, face: p.face });
+    p.vehicle = null;
+    p.x += 90 * p.face; p.y += 55;
+    toast("On foot again — the vale is yours to wander");
+    return;
+  }
+  const npc = nearest(state.npcs, p.x, p.y, 185);
+  if (npc) {
+    state.dialogue = npc;
+    p.face = npc.x >= p.x ? 1 : -1;
+    return;
+  }
+  if (Math.hypot(state.cart.x - p.x, state.cart.y - p.y) < 210) {
+    p.vehicle = "cart"; p.x = state.cart.x; p.y = state.cart.y; p.face = state.cart.face;
+    toast("🛒 Horse cart — triple speed on the Dawn Road!");
+    return;
+  }
+  if (Math.hypot(state.boat.x - p.x, state.boat.y - p.y) < 230) {
+    p.vehicle = "boat"; p.x = state.boat.x; p.y = state.boat.y; p.face = state.boat.face;
+    toast("⛵ Sailboat — the sea road is open!");
+    return;
+  }
+  const step = QUEST.steps[state.questStep];
+  if (step && Math.hypot(step.x - p.x, step.y - p.y) < 220) advanceQuest();
+}
+
+function focusObjective() {
+  const step = QUEST.steps[state.questStep];
+  if (!step || state.questDone) return;
+  state.player.target = { x: step.x, y: step.y };
+  toast(`★ Following the gold route — ${step.label}`);
+}
+
+function advanceQuest() {
+  if (state.questDone) return;
+  const step = QUEST.steps[state.questStep];
+  burst(step.x, step.y - 40, "#ffcf4d", 30);
+  state.questStep += 1;
+  state.coins += 15;
+  if (state.questStep >= QUEST.steps.length) {
+    state.questDone = true;
+    state.coins += 120;
+    state.mode = "night";
+    toast("★ Beacon lit! +120 coins — the whole vale shines");
+    burst(state.player.x, state.player.y - 120, "#ffd166", 46);
+  } else {
+    toast(`✓ ${step.label}  •  Next: ${QUEST.steps[state.questStep].label}`);
+  }
+}
+
+function tryMove(nx, ny) {
+  const p = state.player;
+  nx = Math.max(90, Math.min(WORLD.w - 90, nx));
+  ny = Math.max(170, Math.min(WORLD.h - 90, ny));
+  const water = isWater(nx, ny);
+  if (p.vehicle === "boat") {
+    if (!water && nx > 620) return; // boats stay on sea, river and lake
+  } else if (water) {
+    return; // feet and cart wheels stop at the shore and riverbank
+  }
+  if (p.vehicle !== "boat") {
+    for (const c of colliders) {
+      const d = Math.hypot(nx - c.x, (ny - c.y) * 1.35);
+      if (d < c.r) {
+        const push = (c.r - d) || 1;
+        nx += ((nx - c.x) / (d || 1)) * push;
+        ny += ((ny - c.y) / (d || 1)) * push * 0.6;
       }
     }
-    const it = nearestInteraction();
-    G.prompt = it ? it.prompt : '';
-    G.checkQuest();
-    G.saveT -= dt;
-    if (G.saveT <= 0 && !G.shot) { saveGame(G); G.saveT = 6; }
-    // camera follows with a look-ahead toward the aim
-    if (!G.shot) {
-      const targetZoom = p.mode === 'ship' ? 0.76 : p.mode === 'glide' ? 0.88 : 1.0;
-      G.cam.zoom += (targetZoom - G.cam.zoom) * Math.min(1, dt * 2.4);
-      const tx = p.x + Math.cos(p.aim) * 46, ty = p.y + Math.sin(p.aim) * 30;
-      G.cam.x += (tx - G.cam.x) * Math.min(1, dt * 4.2);
-      G.cam.y += (ty - G.cam.y) * Math.min(1, dt * 4.2);
+  }
+  p.x = nx; p.y = ny;
+}
+
+function update(dt) {
+  const p = state.player;
+  if (state.toast && state.time > state.toastUntil) state.toast = "";
+  // NPCs amble around their home spots, pausing to watch the road.
+  for (const npc of state.npcs) {
+    const t = state.time * 0.32 + npc.phase;
+    npc.x = npc.homeX + Math.sin(t) * 66;
+    npc.y = npc.homeY + Math.cos(t * 0.8) * 30;
+    npc.face = Math.cos(t) >= 0 ? 1 : -1;
+    npc.walk = state.time * 6 + npc.phase;
+  }
+  if (!state.started || state.showMap || shot) return;
+  let dx = (keys.has("d") || keys.has("arrowright") ? 1 : 0) - (keys.has("a") || keys.has("arrowleft") ? 1 : 0);
+  let dy = (keys.has("s") || keys.has("arrowdown") ? 1 : 0) - (keys.has("w") || keys.has("arrowup") ? 1 : 0);
+  if (dx || dy) p.target = null;
+  else if (p.target) {
+    const tx = p.target.x - p.x, ty = p.target.y - p.y;
+    const d = Math.hypot(tx, ty);
+    if (d < 26) p.target = null;
+    else { dx = tx / d; dy = ty / d; }
+  }
+  const sprint = (keys.has("shift") || keys.has("shiftleft")) && state.stamina > 0.03;
+  const base = p.vehicle === "cart" ? 780 : p.vehicle === "boat" ? 600 : 315;
+  const speed = base * (sprint ? (p.vehicle === "cart" ? 1.35 : 1.62) : 1);
+  const moving = Boolean(dx || dy);
+  if (moving) {
+    const len = Math.hypot(dx, dy) || 1;
+    dx /= len; dy /= len;
+    p.vx = dx * speed; p.vy = dy * speed;
+    if (dx) p.face = dx > 0 ? 1 : -1;
+    tryMove(p.x + p.vx * dt, p.y);
+    tryMove(p.x, p.y + p.vy * dt);
+    p.walk += dt * (p.vehicle ? 4 : sprint ? 13 : 9.5);
+    state.stamina = Math.max(0, state.stamina - dt * (sprint && !p.vehicle ? 0.24 : 0.015));
+    if (p.vehicle === "cart" && Math.random() < 0.5) {
+      state.bursts.push({ x: p.x - p.face * 90, y: p.y + 16, vx: -p.face * 40, vy: -26, life: 0.55, color: "rgba(227,196,147,0.8)", dust: true });
     }
   } else {
-    G.prompt = '';
+    p.vx = 0; p.vy = 0;
+    state.stamina = Math.min(1, state.stamina + dt * 0.3);
   }
-  // effects always tick
-  for (const pt of G.particles) { pt.x += pt.vx * dt; pt.y += pt.vy * dt; pt.vy += 130 * dt; pt.life -= dt; }
-  G.particles = G.particles.filter(pt => pt.life > 0);
-  for (const f of G.floats) { f.y -= dt * 42; f.life -= dt; }
-  G.floats = G.floats.filter(f => f.life > 0);
-  for (const r of G.rings) r.r += dt * 330;
-  G.rings = G.rings.filter(r => r.r < r.max);
-  for (const toast of G.toasts) toast.t -= dt;
-  G.toasts = G.toasts.filter(t => t.t > 0);
-  if (G.banner) { G.banner.t -= dt; if (G.banner.t <= 0) G.banner = null; }
-  G.shake = Math.max(0, G.shake - dt * 42);
-  G.mouse.wx = G.cam.x + (G.mouse.x - W / 2) / G.cam.zoom;
-  G.mouse.wy = G.cam.y + (G.mouse.y - H / 2) / G.cam.zoom;
-  // ---- draw ----
-  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
-  drawSkyAndCloudSea(ctx, G, W, H);
-  ctx.save();
-  const shx = (Math.random() - 0.5) * G.shake, shy = (Math.random() - 0.5) * G.shake;
-  ctx.translate(W / 2 + shx, H / 2 + shy);
-  ctx.scale(G.cam.zoom, G.cam.zoom);
-  ctx.translate(-G.cam.x, -G.cam.y);
-  drawIslandCliffsAndTops(ctx, G);
-  drawBridgesAndRoutes(ctx, G);
-  drawDecorAndLandmarks(ctx, G);
-  drawEffects(ctx, G);
-  drawIslandLabels(ctx, G);
-  ctx.restore();
-  drawWeatherOverlay(ctx, G, W, H);
-  if (G.state === 'title') drawTitleScreen(ctx, G, W, H);
-  else {
-    drawHudQuestTracker(ctx, G, W, H);
-    if (G.panel === 'map') drawFullMapAtlas(ctx, G, W, H);
-    if (G.panel === 'inv') drawSatchelCrafting(ctx, G, W, H);
-    if (G.panel === 'journal') drawJournal(ctx, G, W, H);
-    if ((G.panel === 'dialogue' || G.panel === 'shop') && G.dialogue) drawDialogueShop(ctx, G, W, H);
-    drawHelpAndEnding(ctx, G, W, H);
+  p.speed = moving ? speed : 0;
+  if (p.vehicle === "cart") Object.assign(state.cart, { x: p.x, y: p.y, face: p.face });
+  if (p.vehicle === "boat") Object.assign(state.boat, { x: p.x, y: p.y, face: p.face });
+  // Lantern shards sparkle up into the purse as you pass.
+  for (const shard of shards) {
+    if (!shard.taken && Math.hypot(shard.x - p.x, shard.y - p.y) < 78) {
+      shard.taken = true; state.shards += 1; state.coins += 4;
+      burst(shard.x, shard.y - 30, "#ffcf4d", 14);
+      toast(`◆ Lantern shard gathered — ${state.shards} in your satchel (+4 coins)`);
+    }
   }
+  // Reaching the gold star completes the quest step.
+  const step = QUEST.steps[state.questStep];
+  if (step && !state.questDone && Math.hypot(step.x - p.x, step.y - p.y) < 165) advanceQuest();
+  // Location banner names the nearest landmark; prompt names the E action.
+  const lm = nearest(LANDMARKS, p.x, p.y, 430);
+  state.location = lm ? lm.name : "";
+  const npc = nearest(state.npcs, p.x, p.y, 185);
+  state.prompt = state.dialogue ? ""
+    : p.vehicle ? "E — hop off"
+    : npc ? `E — talk to ${npc.name}, ${npc.role}`
+    : Math.hypot(state.cart.x - p.x, state.cart.y - p.y) < 210 ? "E — ride the horse cart (3× speed)"
+    : Math.hypot(state.boat.x - p.x, state.boat.y - p.y) < 230 ? "E — sail the boat"
+    : "";
+  // Camera glides after the hero, leaning toward the direction of travel.
+  const camTx = Math.max(680, Math.min(3160, p.x + p.face * 90));
+  const camTy = Math.max(430, Math.min(2380, p.y - 120));
+  state.cam.x += (camTx - state.cam.x) * Math.min(1, dt * 3.4);
+  state.cam.y += (camTy - state.cam.y) * Math.min(1, dt * 3.4);
+}
+
+function drawParticles(v, dt) {
+  // Ambient petals by day, fireflies by night — the air itself feels alive.
+  const night = state.mode === "night";
+  for (let i = 0; i < 42; i++) {
+    const seed = i * 137.5;
+    const x = ((seed + state.time * (night ? 12 : 34)) % (canvas.width + 60)) - 30;
+    const y = 130 + ((seed * 1.7 + Math.sin(state.time * 0.9 + i) * 46) % 540);
+    ctx.fillStyle = night ? "rgba(255,230,140,0.9)" : "rgba(255,183,213,0.75)";
+    ctx.globalAlpha = night ? 0.35 + 0.6 * Math.abs(Math.sin(state.time * 2 + i * 1.7)) : 0.8;
+    ctx.beginPath(); ctx.ellipse(x, y, night ? 2.6 : 5, night ? 2.6 : 3, state.time + i, 0, Math.PI * 2); ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+  state.bursts = state.bursts.filter((b) => (b.life -= dt) > 0);
+  for (const b of state.bursts) {
+    b.x += b.vx * dt; b.y += b.vy * dt; b.vy += (b.dust ? -30 : 260) * dt;
+    ctx.globalAlpha = Math.max(0, Math.min(1, b.life));
+    ctx.fillStyle = b.color;
+    ctx.beginPath(); ctx.arc(v.sx(b.x), v.sy(b.y), b.dust ? 9 : 4.4, 0, Math.PI * 2); ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+}
+
+function render(dt) {
+  const v = makeView(canvas.width, canvas.height, state.cam);
+  drawSky(ctx, v, state.mode, state.time);
+  drawGround(ctx, v, state.mode, state.time);
+  drawObjectiveBeacon(ctx, v, state, state.time);
+  if (state.player.target) {
+    const tx = v.sx(state.player.target.x), ty = v.sy(state.player.target.y);
+    ctx.strokeStyle = "#ffffff"; ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.ellipse(tx, ty, 22 + Math.sin(state.time * 6) * 4, 10, 0, 0, Math.PI * 2); ctx.stroke();
+  }
+  // One depth-sorted pass: trees, houses, landmarks, people and vehicles
+  // overlap by their ground position, so the vale reads as a real place.
+  const drawables = [];
+  for (const p of props) if (v.visible(p.x, p.y, 260)) drawables.push({ y: p.y, draw: () => drawProp(ctx, v, p, state.mode, state.time) });
+  for (const lm of LANDMARKS) drawables.push({ y: lm.y + (lm.kind === "market" ? -30 : 6), draw: () => drawLandmark(ctx, v, lm, state.mode, state.time) });
+  shards.forEach((shard, i) => {
+    if (!shard.taken && v.visible(shard.x, shard.y)) drawables.push({ y: shard.y, draw: () => drawShard(ctx, v.sx(shard.x), v.sy(shard.y), state.time, i) });
+  });
+  for (const npc of state.npcs) {
+    if (!v.visible(npc.x, npc.y)) continue;
+    const near = Math.hypot(npc.x - state.player.x, npc.y - state.player.y) < 430;
+    drawables.push({
+      y: npc.y,
+      draw: () => drawCharacter(ctx, v.sx(npc.x), v.sy(npc.y), {
+        face: npc.face || 1, walk: npc.walk || 0, moving: true, coat: npc.coat, hat: npc.hat,
+        scale: 0.98, lantern: state.mode === "night", name: near ? `${npc.name} • ${npc.role}` : null,
+      }),
+    });
+  }
+  const p = state.player;
+  if (p.vehicle !== "boat") drawables.push({ y: state.boat.y, draw: () => drawBoat(ctx, v.sx(state.boat.x), v.sy(state.boat.y), { face: state.boat.face, time: state.time }) });
+  if (p.vehicle !== "cart") drawables.push({ y: state.cart.y, draw: () => drawCart(ctx, v.sx(state.cart.x), v.sy(state.cart.y), { face: state.cart.face, speed: 0, time: state.time }) });
+  drawables.push({
+    y: p.y + 2,
+    draw: () => {
+      if (p.vehicle === "cart") drawCart(ctx, v.sx(p.x), v.sy(p.y), { face: p.face, speed: Math.max(p.speed / 240, shot ? 3 : 0), time: state.time, driver: true });
+      else if (p.vehicle === "boat") drawBoat(ctx, v.sx(p.x), v.sy(p.y), { face: p.face, time: state.time, driver: true });
+      else drawCharacter(ctx, v.sx(p.x), v.sy(p.y), { face: p.face, walk: p.walk, moving: p.speed > 0 || Boolean(shot), scale: 1.14 });
+    },
+  });
+  drawables.sort((a, b) => a.y - b.y).forEach((d) => d.draw());
+  drawBirds(ctx, canvas.width, state.time, state.mode);
+  drawParticles(v, shot ? 0 : dt);
+  // Time-of-day tint and a soft vignette sit under the HUD, never over text.
+  ctx.fillStyle = TINTS[state.mode];
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  const vig = ctx.createRadialGradient(640, 380, 420, 640, 380, 860);
+  vig.addColorStop(0, "rgba(0,0,0,0)"); vig.addColorStop(1, "rgba(10,14,30,0.26)");
+  ctx.fillStyle = vig; ctx.fillRect(0, 0, canvas.width, canvas.height);
+  drawHud(ctx, state, state.time);
+  if (!state.started) drawTitle(ctx, state);
+  if (state.showMap) drawMapOverlay(ctx, state, state.time);
+  document.getElementById("status").textContent =
+    `Lantern Vale. ${state.location || "Open country"}. Quest step ${Math.min(state.questStep + 1, QUEST.steps.length)} of ${QUEST.steps.length}. ${p.vehicle ? `Riding the ${p.vehicle}.` : "On foot."}`;
+}
+
+let last = performance.now();
+function frame(now) {
+  const dt = Math.min(0.05, (now - last) / 1000);
+  last = now;
+  if (!shot) state.time += dt;
+  update(dt);
+  render(dt);
+  requestAnimationFrame(frame);
 }
 requestAnimationFrame(frame);
