@@ -1,6 +1,1 @@
-[
-  { "name": "1-cover-skyharbor.jpg", "query": "?shot=1" },
-  { "name": "2-atlas-map.jpg", "query": "?shot=2" },
-  { "name": "3-storm-warden.jpg", "query": "?shot=3" },
-  { "name": "4-driftmarket-trade.jpg", "query": "?shot=4" }
-]
+[{"name":"1-sunmarket-dawn-road.jpg","query":"?shot=1&seed=1"},{"name":"2-map-of-lantern-vale.jpg","query":"?shot=2&seed=1"},{"name":"3-stonebridge-cart-sunset.jpg","query":"?shot=3&seed=1"},{"name":"4-lantern-harbor-night.jpg","query":"?shot=4&seed=1"}]
